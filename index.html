@@ -1,0 +1,666 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Coin Catcher: Run & Jump</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            overflow: hidden;
+            background: linear-gradient(to bottom, #87CEEB, #E0F7FA);
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            touch-action: none; /* Prevent zooming/scrolling on mobile */
+        }
+
+        #gameCanvas {
+            display: block;
+            width: 100%;
+            height: 100vh;
+        }
+
+        #ui-layer {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+        }
+
+        #score-board {
+            padding: 20px;
+            font-size: 24px;
+            font-weight: bold;
+            color: #333;
+            text-shadow: 1px 1px 0px white;
+        }
+
+        #start-screen, #game-over-screen {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: rgba(0, 0, 0, 0.5);
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            pointer-events: auto;
+            backdrop-filter: blur(4px);
+        }
+
+        .custom-file-upload {
+            margin-bottom: 20px;
+            padding: 10px 20px;
+            border: 2px dashed #fff;
+            border-radius: 10px;
+            background: rgba(255, 255, 255, 0.2);
+            color: white;
+            cursor: pointer;
+            text-align: center;
+            transition: background 0.2s;
+            font-size: 18px;
+        }
+
+        .custom-file-upload:hover {
+            background: rgba(255, 255, 255, 0.4);
+        }
+
+        .hidden {
+            display: none !important;
+        }
+
+        h1 {
+            color: white;
+            font-size: 40px;
+            margin-bottom: 10px;
+            text-shadow: 2px 2px 4px rgba(0,0,0,0.5);
+            text-align: center;
+        }
+
+        p {
+            color: white;
+            font-size: 18px;
+            margin-bottom: 30px;
+            text-align: center;
+            max-width: 80%;
+        }
+
+        button {
+            padding: 15px 40px;
+            font-size: 24px;
+            background: #FFD700;
+            border: none;
+            border-radius: 50px;
+            color: #d35400;
+            font-weight: bold;
+            cursor: pointer;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.3);
+            transition: transform 0.1s, box-shadow 0.1s;
+        }
+
+        button:active {
+            transform: scale(0.95);
+            box-shadow: 0 2px 5px rgba(0,0,0,0.3);
+        }
+
+        #controls-hint {
+            position: absolute;
+            bottom: 20px;
+            width: 100%;
+            text-align: center;
+            color: #555;
+            font-size: 14px;
+            pointer-events: none;
+            opacity: 0.7;
+        }
+
+        /* Mobile adjustments */
+        @media (max-width: 600px) {
+            h1 { font-size: 32px; }
+            button { padding: 12px 30px; font-size: 20px; }
+        }
+    </style>
+</head>
+<body>
+
+    <canvas id="gameCanvas"></canvas>
+
+    <div id="ui-layer">
+        <div id="score-board">Coins: <span id="score">0</span></div>
+        <div id="controls-hint">Tap screen or Press Space to Jump</div>
+    </div>
+
+    <div id="start-screen">
+        <h1>Coin Catcher</h1>
+        <p>You are the runner! Jump to catch coins and avoid the bombs.</p>
+        
+        <label for="face-upload" class="custom-file-upload">
+            📷 Upload Your Face
+        </label>
+        <input id="face-upload" type="file" accept="image/*" style="display:none;"/>
+        
+        <button id="start-btn">Play Now</button>
+    </div>
+
+    <div id="game-over-screen" class="hidden">
+        <h1>Game Over</h1>
+        <p>You caught <span id="final-score">0</span> coins!</p>
+        <button id="restart-btn">Try Again</button>
+    </div>
+
+    <script>
+        // Game Configuration
+        const config = {
+            gravity: 0.6,
+            jumpForce: -12, // Negative because Y goes down
+            groundHeight: 50,
+            speed: 6,
+            spawnRate: 90, // Frames between spawns
+        };
+
+        // Game State
+        let state = {
+            isPlaying: false,
+            score: 0,
+            frames: 0,
+            gameSpeed: config.speed,
+            entities: [],
+            particles: []
+        };
+        
+        let faceImage = null;
+
+        // Canvas Setup
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        let width, height;
+
+        // Sound Effects (Synthesized)
+        const AudioContext = window.AudioContext || window.webkitAudioContext;
+        const audioCtx = new AudioContext();
+
+        function playSound(type) {
+            if (audioCtx.state === 'suspended') audioCtx.resume();
+            
+            const osc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            
+            osc.connect(gain);
+            gain.connect(audioCtx.destination);
+
+            const now = audioCtx.currentTime;
+
+            if (type === 'jump') {
+                osc.type = 'sine';
+                osc.frequency.setValueAtTime(150, now);
+                osc.frequency.exponentialRampToValueAtTime(300, now + 0.1);
+                gain.gain.setValueAtTime(0.3, now);
+                gain.gain.exponentialRampToValueAtTime(0.01, now + 0.1);
+                osc.start(now);
+                osc.stop(now + 0.1);
+            } else if (type === 'coin') {
+                osc.type = 'square';
+                osc.frequency.setValueAtTime(600, now);
+                osc.frequency.setValueAtTime(800, now + 0.1);
+                gain.gain.setValueAtTime(0.1, now);
+                gain.gain.exponentialRampToValueAtTime(0.01, now + 0.2);
+                osc.start(now);
+                osc.stop(now + 0.2);
+            } else if (type === 'hit') {
+                osc.type = 'sawtooth';
+                osc.frequency.setValueAtTime(100, now);
+                osc.frequency.exponentialRampToValueAtTime(50, now + 0.3);
+                gain.gain.setValueAtTime(0.3, now);
+                gain.gain.exponentialRampToValueAtTime(0.01, now + 0.3);
+                osc.start(now);
+                osc.stop(now + 0.3);
+            }
+        }
+
+        // Resize Handling
+        function resize() {
+            width = window.innerWidth;
+            height = window.innerHeight;
+            canvas.width = width;
+            canvas.height = height;
+        }
+        window.addEventListener('resize', resize);
+        resize();
+
+        // Classes
+        class Player {
+            constructor() {
+                this.width = 40;
+                this.height = 80;
+                this.x = 50;
+                this.y = height - config.groundHeight - this.height;
+                this.vy = 0;
+                this.isGrounded = true;
+                this.runFrame = 0;
+            }
+
+            jump() {
+                if (this.isGrounded) {
+                    this.vy = config.jumpForce;
+                    this.isGrounded = false;
+                    playSound('jump');
+                    
+                    // Create dust particles
+                    for(let i=0; i<5; i++) {
+                        state.particles.push(new Particle(this.x + this.width/2, this.y + this.height, 'dust'));
+                    }
+                }
+            }
+
+            update() {
+                // Apply Gravity
+                this.vy += config.gravity;
+                this.y += this.vy;
+
+                // Ground Collision
+                const groundY = height - config.groundHeight;
+                if (this.y + this.height >= groundY) {
+                    this.y = groundY - this.height;
+                    this.vy = 0;
+                    this.isGrounded = true;
+                } else {
+                    this.isGrounded = false;
+                }
+
+                // Animation Tick
+                if (this.isGrounded) {
+                    this.runFrame += 0.15;
+                } else {
+                    this.runFrame = 0; // Static pose in air
+                }
+            }
+
+            draw() {
+                ctx.save();
+                ctx.translate(this.x + this.width / 2, this.y + this.height / 2);
+
+                // Determine limb angles
+                let legAngle = 0;
+                let armAngle = 0;
+                if (this.isGrounded) {
+                    legAngle = Math.sin(this.runFrame) * 0.5;
+                    armAngle = Math.cos(this.runFrame) * 0.5;
+                } else {
+                    legAngle = 0.5; // Jump pose
+                    armAngle = -0.5;
+                }
+
+                // Draw Human Figure
+                
+                // Head
+                if (faceImage) {
+                    ctx.save();
+                    ctx.beginPath();
+                    // Larger head radius for custom face visibility
+                    ctx.arc(0, -40, 25, 0, Math.PI * 2);
+                    ctx.closePath();
+                    ctx.clip();
+                    // Draw image centered at head position
+                    // Head is at 0, -40. Radius 25. 
+                    // We draw the image slightly larger to cover the circle
+                    ctx.drawImage(faceImage, -25, -65, 50, 50);
+                    ctx.restore();
+                } else {
+                    ctx.fillStyle = '#ffdbac'; // Skin
+                    ctx.beginPath();
+                    ctx.arc(0, -35, 12, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+
+                // Torso
+                ctx.fillStyle = '#e74c3c'; // Red Shirt
+                ctx.fillRect(-10, -25, 20, 35);
+
+                // Legs (Dark Blue Pants)
+                ctx.strokeStyle = '#2c3e50';
+                ctx.lineWidth = 8;
+                ctx.lineCap = 'round';
+
+                // Left Leg (Back)
+                ctx.beginPath();
+                ctx.moveTo(-5, 10);
+                ctx.lineTo(-5 - Math.sin(legAngle) * 15, 30 + Math.cos(legAngle) * 5);
+                ctx.stroke();
+
+                // Right Leg (Front)
+                ctx.beginPath();
+                ctx.moveTo(5, 10);
+                ctx.lineTo(5 + Math.sin(legAngle) * 15, 30 - Math.cos(legAngle) * 5);
+                ctx.stroke();
+
+                // Arms (Skin or Shirt sleeve)
+                ctx.strokeStyle = '#ffdbac';
+                ctx.lineWidth = 6;
+
+                // Left Arm (Back)
+                ctx.beginPath();
+                ctx.moveTo(-8, -20);
+                ctx.lineTo(-8 - Math.sin(armAngle) * 15, 0 + Math.cos(armAngle) * 5);
+                ctx.stroke();
+
+                // Right Arm (Front)
+                ctx.beginPath();
+                ctx.moveTo(8, -20);
+                ctx.lineTo(8 + Math.sin(armAngle) * 15, 0 - Math.cos(armAngle) * 5);
+                ctx.stroke();
+
+                ctx.restore();
+            }
+        }
+
+        class Coin {
+            constructor() {
+                this.size = 15;
+                this.x = width + 50;
+                // Random height: High jump, medium jump, or ground
+                const r = Math.random();
+                if (r > 0.7) this.y = height - config.groundHeight - 150; // High
+                else if (r > 0.3) this.y = height - config.groundHeight - 100; // Mid
+                else this.y = height - config.groundHeight - 40; // Low
+                
+                this.type = 'coin';
+                this.markedForDeletion = false;
+                this.spin = 0;
+            }
+
+            update() {
+                this.x -= state.gameSpeed;
+                this.spin += 0.1;
+                if (this.x < -50) this.markedForDeletion = true;
+            }
+
+            draw() {
+                ctx.save();
+                ctx.translate(this.x, this.y);
+                
+                // Make it spin by scaling X width
+                const scaleX = Math.abs(Math.sin(this.spin));
+                ctx.scale(scaleX, 1);
+
+                ctx.beginPath();
+                ctx.arc(0, 0, this.size, 0, Math.PI * 2);
+                ctx.fillStyle = '#FFD700';
+                ctx.fill();
+                ctx.lineWidth = 2;
+                ctx.strokeStyle = '#DAA520';
+                ctx.stroke();
+
+                // Inner detail
+                ctx.fillStyle = '#DAA520';
+                ctx.font = '16px Arial';
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                ctx.fillText('$', 0, 1);
+
+                ctx.restore();
+            }
+        }
+
+        class Bomb {
+            constructor() {
+                this.size = 20;
+                this.x = width + 50;
+                this.y = height - config.groundHeight - 20; // Always on ground usually
+                this.type = 'bomb';
+                this.markedForDeletion = false;
+            }
+
+            update() {
+                this.x -= state.gameSpeed;
+                if (this.x < -50) this.markedForDeletion = true;
+            }
+
+            draw() {
+                ctx.save();
+                ctx.translate(this.x, this.y);
+                
+                // Black Bomb Body
+                ctx.fillStyle = '#222';
+                ctx.beginPath();
+                ctx.arc(0, 0, this.size, 0, Math.PI * 2);
+                ctx.fill();
+
+                // Fuse
+                ctx.strokeStyle = '#fff';
+                ctx.lineWidth = 2;
+                ctx.beginPath();
+                ctx.moveTo(0, -this.size);
+                ctx.quadraticCurveTo(5, -this.size - 10, 10, -this.size - 5);
+                ctx.stroke();
+
+                // Spark
+                ctx.fillStyle = '#e74c3c';
+                ctx.beginPath();
+                ctx.arc(10, -this.size - 5, 3, 0, Math.PI * 2);
+                ctx.fill();
+
+                // Skull detail (simple eyes)
+                ctx.fillStyle = '#555';
+                ctx.beginPath();
+                ctx.arc(-5, -2, 4, 0, Math.PI*2);
+                ctx.arc(5, -2, 4, 0, Math.PI*2);
+                ctx.fill();
+
+                ctx.restore();
+            }
+        }
+
+        class Particle {
+            constructor(x, y, type) {
+                this.x = x;
+                this.y = y;
+                this.type = type; // 'coin' or 'dust'
+                this.markedForDeletion = false;
+                
+                if (type === 'coin') {
+                    this.vx = (Math.random() - 0.5) * 5;
+                    this.vy = (Math.random() - 0.5) * 5;
+                    this.life = 1.0;
+                    this.color = '#FFD700';
+                    this.size = Math.random() * 5 + 2;
+                } else {
+                    this.vx = (Math.random() - 0.5) * 2;
+                    this.vy = Math.random() * -1; // float up slightly
+                    this.life = 0.6;
+                    this.color = '#fff';
+                    this.size = Math.random() * 8 + 2;
+                }
+            }
+
+            update() {
+                this.x += this.vx;
+                this.y += this.vy;
+                this.life -= 0.02;
+                if (this.life <= 0) this.markedForDeletion = true;
+            }
+
+            draw() {
+                ctx.globalAlpha = this.life;
+                ctx.fillStyle = this.color;
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.size, 0, Math.PI*2);
+                ctx.fill();
+                ctx.globalAlpha = 1.0;
+            }
+        }
+
+        let player = new Player();
+
+        // Game Logic
+        function startGame() {
+            state.isPlaying = true;
+            state.score = 0;
+            state.gameSpeed = config.speed;
+            state.entities = [];
+            state.particles = [];
+            player = new Player();
+            
+            document.getElementById('score').innerText = '0';
+            document.getElementById('start-screen').classList.add('hidden');
+            document.getElementById('game-over-screen').classList.add('hidden');
+            
+            // Resume Audio Context if needed
+            if (audioCtx.state === 'suspended') {
+                audioCtx.resume();
+            }
+
+            animate();
+        }
+
+        function gameOver() {
+            state.isPlaying = false;
+            playSound('hit');
+            document.getElementById('final-score').innerText = state.score;
+            document.getElementById('game-over-screen').classList.remove('hidden');
+        }
+
+        function spawnEntities() {
+            // Chance to spawn bomb or coin
+            // Increase difficulty: more bombs as score gets higher?
+            const r = Math.random();
+            if (r < 0.3) {
+                state.entities.push(new Bomb());
+            } else {
+                state.entities.push(new Coin());
+            }
+        }
+
+        function checkCollisions(entity) {
+            // Simple bounding box/circle logic
+            const dx = (player.x + player.width/2) - entity.x;
+            const dy = (player.y + player.height/2) - entity.y;
+            const dist = Math.sqrt(dx * dx + dy * dy);
+
+            // Hitbox tuning
+            if (dist < player.width/2 + entity.size + 10) {
+                if (entity.type === 'coin') {
+                    // Collect Coin
+                    state.score++;
+                    document.getElementById('score').innerText = state.score;
+                    entity.markedForDeletion = true;
+                    playSound('coin');
+                    
+                    // Sparkles
+                    for(let i=0; i<8; i++) {
+                        state.particles.push(new Particle(entity.x, entity.y, 'coin'));
+                    }
+                    
+                    // Speed up slightly every 5 coins
+                    if (state.score % 5 === 0) {
+                        state.gameSpeed += 0.5;
+                    }
+
+                } else if (entity.type === 'bomb') {
+                    // Hit Bomb
+                    gameOver();
+                }
+            }
+        }
+
+        function animate() {
+            if (!state.isPlaying) return;
+
+            // Clear Canvas
+            ctx.clearRect(0, 0, width, height);
+
+            // Draw Background (Sky/Grass)
+            const groundY = height - config.groundHeight;
+            ctx.fillStyle = '#4CAF50';
+            ctx.fillRect(0, groundY, width, config.groundHeight);
+            ctx.strokeStyle = '#388E3C';
+            ctx.beginPath();
+            ctx.moveTo(0, groundY);
+            ctx.lineTo(width, groundY);
+            ctx.stroke();
+
+            // Spawn Logic
+            state.frames++;
+            if (state.frames % config.spawnRate === 0) {
+                spawnEntities();
+                // Randomize spawn rate slightly
+                config.spawnRate = Math.floor(Math.random() * 40) + 60; 
+            }
+
+            // Update & Draw Player
+            player.update();
+            player.draw();
+
+            // Update & Draw Entities
+            state.entities.forEach(entity => {
+                entity.update();
+                entity.draw();
+                checkCollisions(entity);
+            });
+
+            // Update & Draw Particles
+            state.particles.forEach(p => {
+                p.update();
+                p.draw();
+            });
+
+            // Cleanup
+            state.entities = state.entities.filter(e => !e.markedForDeletion);
+            state.particles = state.particles.filter(p => !p.markedForDeletion);
+
+            requestAnimationFrame(animate);
+        }
+
+        // Inputs
+        function handleInput(e) {
+            if (e.type === 'keydown' && e.code !== 'Space' && e.code !== 'ArrowUp') return;
+            if (e.type === 'touchstart') e.preventDefault(); // Prevent scrolling
+
+            if (state.isPlaying) {
+                player.jump();
+            } else {
+                // Ignore input immediately after game over to prevent accidental restarts
+                // Only button clicks restart
+            }
+        }
+
+        window.addEventListener('keydown', handleInput);
+        window.addEventListener('touchstart', handleInput, {passive: false});
+        window.addEventListener('mousedown', () => {
+             if (state.isPlaying) player.jump();
+        });
+
+        document.getElementById('start-btn').addEventListener('click', startGame);
+        document.getElementById('restart-btn').addEventListener('click', startGame);
+
+        // Face Upload Handling
+        document.getElementById('face-upload').addEventListener('change', function(e) {
+            const file = e.target.files[0];
+            if (file) {
+                const reader = new FileReader();
+                reader.onload = function(event) {
+                    const img = new Image();
+                    img.onload = function() {
+                        faceImage = img;
+                        // Provide visual feedback
+                        document.querySelector('.custom-file-upload').innerText = "✅ Face Loaded!";
+                        document.querySelector('.custom-file-upload').style.borderColor = "#4CAF50";
+                        document.querySelector('.custom-file-upload').style.background = "rgba(76, 175, 80, 0.4)";
+                    }
+                    img.src = event.target.result;
+                }
+                reader.readAsDataURL(file);
+            }
+        });
+
+        // Initial Draw for Title Screen background
+        resize();
+    </script>
+</body>
+</html>
